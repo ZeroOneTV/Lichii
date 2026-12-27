@@ -2068,14 +2068,10 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
                                       .offset = 0,
                                       .payload = append.payload});
         }
-        std::vector<CacheV2::LogAppend> moves;
-        for (const CacheV2::LogAppend& append : relinked_appends) {
-            moves.push_back({append.kind, append.key, {}});
-        }
-        moves.insert(moves.end(), masked.moves.begin(), masked.moves.end());
-        if (!moves.empty()) {
+        relinked_appends.insert(relinked_appends.end(), masked.moves.begin(), masked.moves.end());
+        if (!relinked_appends.empty()) {
             for (const CacheV2::LogAppend& append :
-                 RelinkUsedPipelines(log->parsed.live, moves, MaxUsedPipelineAge(device),
+                 RelinkUsedPipelines(log->parsed.live, relinked_appends, MaxUsedPipelineAge(device),
                                      used_pipelines, &used_compute_pipelines)) {
                 cache_v2->Writer().Append(append.kind, append.key, append.payload);
             }
@@ -2096,22 +2092,11 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
         LOG_INFO(Render_Vulkan,
                  "Shader cache v2: {} pipeline records moved to the vertex attributes they read",
                  masked_away.size());
-        // Already written with the Used rewrite above
-        relinked_appends.clear();
-        masked.moves.clear();
-    } else {
-        masked.moves.clear();
-    }
-    // Moves already written are relinked even when loading stops, or the used lists would keep
-    // the keys of tombstoned records
-    if (!relinked_appends.empty() || !masked.moves.empty()) {
-        std::vector<CacheV2::LogAppend> moves;
-        for (const CacheV2::LogAppend& append : relinked_appends) {
-            moves.push_back({append.kind, append.key, {}});
-        }
-        moves.insert(moves.end(), masked.moves.begin(), masked.moves.end());
+    } else if (!relinked_appends.empty()) {
+        // Moves already written are relinked even when loading stops, or the used lists would keep
+        // the keys of tombstoned records
         for (const CacheV2::LogAppend& append :
-             RelinkUsedPipelines(log->parsed.live, moves, MaxUsedPipelineAge(device),
+             RelinkUsedPipelines(log->parsed.live, relinked_appends, MaxUsedPipelineAge(device),
                                  used_pipelines, &used_compute_pipelines)) {
             cache_v2->Writer().Append(append.kind, append.key, append.payload);
         }

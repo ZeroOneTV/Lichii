@@ -1137,6 +1137,34 @@ TEST_CASE("Shader cache v2: pipeline records move to the code a program lowers t
     REQUIRE(ReadPayload(appends[0].payload).stages ==
             std::vector<Shader::Stage>{Shader::Stage::Fragment});
 
+    const u64 old_compute_hash = TestComputeKey(old_program.unique_hash).Hash();
+    const u64 new_compute_hash = TestComputeKey(new_program.unique_hash).Hash();
+    auto used_bytes = bytes;
+    V2::EncodeRecord(used_bytes, RecordKind::Used, 42,
+                     V2::EncodeUsed({.session_time = 10,
+                                     .pipelines = {graphics_record},
+                                     .compute_pipelines = {old_compute_hash}}));
+    const auto used_log = V2::ParseLog(used_bytes);
+    for (const bool mask_graphics : {false, true}) {
+        auto moves = appends;
+        const u64 graphics_hash = Vulkan::GraphicsRecordKey(new_graphics_key);
+        if (mask_graphics) {
+            moves.push_back({RecordKind::Graphics, 123, {}});
+            moves.push_back({RecordKind::Tombstone, graphics_hash, {}});
+        }
+        std::vector<u64> expired;
+        auto used = Vulkan::UsedPipelinesFromLog(used_log.live, 2, expired);
+        auto used_compute = Vulkan::UsedComputePipelinesFromLog(used_log.live, 2);
+        const auto rewritten =
+            Vulkan::RelinkUsedPipelines(used_log.live, moves, 2, used, &used_compute);
+        REQUIRE(used_compute == std::unordered_map<u64, u8>{{new_compute_hash, 0}});
+        REQUIRE(rewritten.size() == 1);
+        REQUIRE(V2::DecodeUsed(rewritten[0].payload) ==
+                V2::UsedRecord{.session_time = 10,
+                               .pipelines = {mask_graphics ? 123 : graphics_hash},
+                               .compute_pipelines = {new_compute_hash}});
+    }
+
     // A texture bound buffer the engine gave the old code can't be told for the new code.
     programs.begin()->second.program.texture_bound = ~0U;
     REQUIRE(Vulkan::RelinkPipelineRecords(log.live, programs).empty());
