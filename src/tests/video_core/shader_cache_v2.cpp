@@ -1263,8 +1263,7 @@ TEST_CASE("Shader cache v2: graphics records move to the vertex attributes their
 
     Shader::ProgramHeader vertex_sph{};
     std::memcpy(&vertex_sph, vertex.sph.data(), sizeof(vertex_sph));
-    const NativeTestEnvironment vertex_env{Shader::Stage::VertexB, vertex.lowered_code, 5,
-                                           &vertex_sph};
+    NativeTestEnvironment vertex_env{Shader::Stage::VertexB, vertex.lowered_code, 5, &vertex_sph};
     const NativeTestEnvironment geometry_env{Shader::Stage::Geometry, geometry.lowered_code, 5};
     const auto payload = [&](const Vulkan::GraphicsPipelineCacheKey& key) {
         const std::array<const VideoCommon::GenericEnvironment*, 2> envs{&vertex_env,
@@ -1363,6 +1362,94 @@ TEST_CASE("Shader cache v2: graphics records move to the vertex attributes their
             std::vector<V2::LogAppend>{
                 {RecordKind::Used, 100, V2::EncodeUsed({.session_time = 10, .pipelines = {3}})}});
     REQUIRE(used == std::unordered_map<u64, u8>{{3, 0}});
+
+    // When the masked key already exists, keep the complete capture whichever key it came from.
+    const auto read_texture = [](std::span<const u8> payload) -> std::optional<Shader::TextureType> {
+        std::optional<Shader::TextureType> type;
+        Common::UniqueFunction<void, std::istream&, VideoCommon::FileEnvironment> compute{
+            [](std::istream&, VideoCommon::FileEnvironment) {
+                throw std::ios_base::failure("Compute pipeline in a graphics record");
+            }};
+        Common::UniqueFunction<void, std::istream&, std::vector<VideoCommon::FileEnvironment>>
+            graphics{[&](std::istream& file, std::vector<VideoCommon::FileEnvironment> envs) {
+                Vulkan::GraphicsPipelineCacheKey read_key;
+                file.read(reinterpret_cast<char*>(&read_key), sizeof(read_key));
+                type = envs[0].ReadTextureType(3);
+            }};
+        try {
+            VideoCommon::ReadPipelinePayload(payload, compute, graphics);
+        } catch (const VideoCommon::MissingRecordedValue&) {
+            return std::nullopt;
+        }
+        return type;
+    };
+    const auto migrate = [&](const NativeTestEnvironment& destination,
+                             const NativeTestEnvironment& source) {
+        const auto write = [&](const Vulkan::GraphicsPipelineCacheKey& record_key,
+                               const NativeTestEnvironment& env) {
+            const std::array<const VideoCommon::GenericEnvironment*, 2> envs{&env, &geometry_env};
+            return VideoCommon::SerializePipelinePayload(KeyBytes(record_key), envs, ReadProperties);
+        };
+        std::vector<u8> migrated(header.begin(), header.end());
+        V2::EncodeRecord(migrated, RecordKind::Program, V2::ProgramKey(vertex),
+                         V2::EncodeProgram(vertex));
+        V2::EncodeRecord(migrated, RecordKind::Program, V2::ProgramKey(geometry),
+                         V2::EncodeProgram(geometry));
+        V2::EncodeRecord(migrated, RecordKind::Graphics, Vulkan::GraphicsRecordKey(masked_key),
+                         write(masked_key, destination));
+        V2::EncodeRecord(migrated, RecordKind::Graphics, Vulkan::GraphicsRecordKey(key),
+                         write(key, source));
+        const V2::ParsedLog before = V2::ParseLog(migrated);
+        std::vector<const V2::LogRecord*> before_records;
+        for (const V2::LogRecord& record : before.live) {
+            before_records.push_back(&record);
+        }
+        auto moved = Vulkan::MaskPipelineAttributeTypes(before_records, masks);
+        REQUIRE(moved.candidates.at(Vulkan::GraphicsRecordKey(masked_key)).size() == 2);
+        Vulkan::ChooseMaskedPipelineCaptures(
+            moved, [&](std::span<const u8> payload, const Vulkan::GraphicsPipelineCacheKey&) {
+                return read_texture(payload).has_value();
+            });
+        for (const V2::LogAppend& append : moved.appends) {
+            V2::EncodeRecord(migrated, append.kind, append.key, append.payload);
+        }
+        return V2::ParseLog(migrated);
+    };
+    const auto surviving_texture = [&](const V2::ParsedLog& parsed) {
+        std::optional<Shader::TextureType> type;
+        size_t graphics = 0;
+        for (const V2::LogRecord& record : parsed.live) {
+            if (record.kind != RecordKind::Graphics) {
+                continue;
+            }
+            ++graphics;
+            REQUIRE(record.key == Vulkan::GraphicsRecordKey(masked_key));
+            type = read_texture(record.payload);
+        }
+        REQUIRE(graphics == 1);
+        return type;
+    };
+
+    NativeTestEnvironment incomplete{Shader::Stage::VertexB, vertex.lowered_code, 5, &vertex_sph};
+    NativeTestEnvironment complete{Shader::Stage::VertexB, vertex.lowered_code, 5, &vertex_sph};
+    complete.SetTextureInfo(3, Shader::TextureType::Color2D, Shader::TexturePixelFormat::R16_FLOAT);
+
+    REQUIRE(surviving_texture(migrate(incomplete, complete)) == Shader::TextureType::Color2D);
+    REQUIRE(surviving_texture(migrate(complete, incomplete)) == Shader::TextureType::Color2D);
+
+    // Neither capture can be verified: the source stays beside the destination.
+    const auto unverified = migrate(incomplete, incomplete);
+    std::vector<u64> unverified_keys;
+    for (const V2::LogRecord& record : unverified.live) {
+        if (record.kind == RecordKind::Graphics) {
+            unverified_keys.push_back(record.key);
+        }
+    }
+    REQUIRE(unverified_keys.size() == 2);
+    REQUIRE(std::ranges::find(unverified_keys, Vulkan::GraphicsRecordKey(masked_key)) !=
+            unverified_keys.end());
+    REQUIRE(std::ranges::find(unverified_keys, Vulkan::GraphicsRecordKey(key)) !=
+            unverified_keys.end());
 }
 TEST_CASE("Shader cache v2: an older Vulkan cache and its used list are migrated",
           "[video_core][shader_cache_v2]") {

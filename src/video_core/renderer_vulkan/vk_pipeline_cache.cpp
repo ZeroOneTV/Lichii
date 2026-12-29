@@ -2102,32 +2102,21 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
         masked = MaskPipelineAttributeTypes(
             plan, attribute_masks, [&stop_loading] { return stop_loading.stop_requested(); });
     }
-    if (!masked.appends.empty() && !stop_loading.stop_requested()) {
-        // Prefer a capture that translates when several old keys share one masked key
-        for (CacheV2::LogAppend& append : masked.appends) {
-            if (append.kind != RecordKind::Graphics) {
-                continue;
-            }
-            const auto cand = masked.candidates.find(append.key);
-            if (cand == masked.candidates.end() || cand->second.size() < 2) {
-                continue;
-            }
-            auto key = PipelineRecordKey<GraphicsPipelineCacheKey>(append.payload);
-            if (!key) {
-                continue;
-            }
-            for (const Vulkan::MaskCandidate& candidate : cand->second) {
+    if (!masked.candidates.empty() && !stop_loading.stop_requested()) {
+        // Keep the complete capture under the masked key, including when that key already has a
+        // record. A source stays when none of the captures can be verified.
+        ChooseMaskedPipelineCaptures(
+            masked, [this](std::span<const u8> payload, const GraphicsPipelineCacheKey& key) {
                 bool incomplete{};
                 try {
-                    if (TranslateCachedGraphics(candidate.payload, *key, nullptr, incomplete) &&
-                        !incomplete) {
-                        append.payload = candidate.payload;
-                        break;
-                    }
+                    return TranslateCachedGraphics(payload, key, nullptr, incomplete) &&
+                           !incomplete;
                 } catch (const std::ios_base::failure&) {
+                    return false;
                 }
-            }
-        }
+            });
+    }
+    if (!masked.appends.empty() && !stop_loading.stop_requested()) {
         std::unordered_set<u64> masked_away;
         // Destination records first, then Used rewrites, then source tombstones: a crash after the
         // Used rewrite leaves the Used list naming a live key (and the old record still present).

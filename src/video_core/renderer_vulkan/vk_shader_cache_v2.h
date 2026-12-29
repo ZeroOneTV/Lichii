@@ -127,7 +127,8 @@ struct MaskedPipelineRecords {
     /// Each move as its new key's graphics record and its old key's tombstone, without payloads
     /// (for RelinkUsedPipelines)
     std::vector<VideoCommon::ShaderCacheV2::LogAppend> moves;
-    /// Every old record that collapsed into a masked key, so boot can pick one that translates
+    /// Every capture that shares a masked key, including a graphics record that already held it,
+    /// so boot can keep the complete one
     std::unordered_map<u64, std::vector<MaskCandidate>> candidates;
 };
 
@@ -140,6 +141,13 @@ struct MaskedPipelineRecords {
 [[nodiscard]] MaskedPipelineRecords MaskPipelineAttributeTypes(
     std::span<const VideoCommon::ShaderCacheV2::LogRecord* const> records,
     const std::unordered_map<u64, u64>& masks, const std::function<bool()>& stop = {});
+
+/// Keeps under each masked key a capture that `verified` accepts and that holds the texture
+/// values the other captures of that key recorded. The destination is rewritten when that
+/// capture came from another key. When none can be verified, the sources stay.
+void ChooseMaskedPipelineCaptures(
+    MaskedPipelineRecords& masked,
+    const std::function<bool(std::span<const u8>, const GraphicsPipelineCacheKey&)>& verified);
 
 /// The used-list session key and time of a used list carried over: `age` sessions old
 [[nodiscard]] u64 MigratedUsedSessionKey(u8 age);
